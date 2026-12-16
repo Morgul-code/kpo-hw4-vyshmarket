@@ -1,12 +1,16 @@
 package ru.hse.vyshmarket.payments.account;
 
+import java.sql.SQLException;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
 @Repository
 public class AccountRepository {
+    private static final String NUMERIC_VALUE_OUT_OF_RANGE = "22003";
+
     private final JdbcClient jdbc;
 
     public AccountRepository(JdbcClient jdbc) {
@@ -34,5 +38,26 @@ public class AccountRepository {
                 .param("userId", userId)
                 .query(Account.class)
                 .optional();
+    }
+
+    public Optional<Account> topUp(UUID userId, long amount) {
+        try {
+            return jdbc.sql("""
+                    UPDATE accounts
+                    SET balance = balance + :amount
+                    WHERE user_id = :userId
+                    RETURNING user_id, balance
+                    """)
+                    .param("userId", userId)
+                    .param("amount", amount)
+                    .query(Account.class)
+                    .optional();
+        } catch (DataIntegrityViolationException exception) {
+            if (exception.getMostSpecificCause() instanceof SQLException cause
+                    && NUMERIC_VALUE_OUT_OF_RANGE.equals(cause.getSQLState())) {
+                throw new BalanceLimitExceededException(exception);
+            }
+            throw exception;
+        }
     }
 }
