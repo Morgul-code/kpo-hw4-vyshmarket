@@ -1,0 +1,24 @@
+package ru.hse.vyshmarket.orders.order;
+
+import java.util.UUID;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import ru.hse.vyshmarket.orders.outbox.PaymentRequestOutbox;
+
+@Service
+public class OrderService {
+    private final OrderRepository orders;
+    private final PaymentRequestOutbox paymentRequests;
+
+    public OrderService(OrderRepository orders, PaymentRequestOutbox paymentRequests) {
+        this.orders = orders;
+        this.paymentRequests = paymentRequests;
+    }
+
+    @Transactional
+    public Order create(UUID userId, long amount, String description) {
+        Order order = orders.create(UUID.randomUUID(), userId, amount, description);
+        paymentRequests.enqueue(order.id(), order.userId(), order.amount());
+        return order;
+    }
+}
