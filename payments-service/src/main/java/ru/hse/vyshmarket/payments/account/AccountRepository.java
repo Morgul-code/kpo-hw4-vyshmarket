@@ -24,4 +24,15 @@ public class AccountRepository {
                 .query(Account.class)
                 .optional();
     }
+
+    public Optional<Account> find(UUID userId) {
+        return jdbc.sql("""
+                SELECT user_id, balance
+                FROM accounts
+                WHERE user_id = :userId
+                """)
+                .param("userId", userId)
+                .query(Account.class)
+                .optional();
+    }
 }
