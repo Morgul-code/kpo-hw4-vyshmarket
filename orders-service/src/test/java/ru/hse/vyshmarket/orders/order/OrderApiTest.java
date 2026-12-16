@@ -24,7 +24,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @Testcontainers
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class OrderCreationTest {
+class OrderApiTest {
     @Container
     private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine");
 
@@ -76,6 +76,35 @@ class OrderCreationTest {
     }
 
     @Test
+    void ownerCanReadTheCurrentStatusOfAnOrder() {
+        UUID userId = UUID.randomUUID();
+        Order order = orders.create(userId, 1250, "Test order");
+        jdbc.sql("UPDATE orders SET status = 'FINISHED' WHERE id = :orderId")
+                .param("orderId", order.id())
+                .update();
+
+        var response = getOrder(userId, order.id()).retrieve().toEntity(Order.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody())
+                .isEqualTo(new Order(order.id(), userId, 1250, "Test order", OrderStatus.FINISHED, order.createdAt()));
+    }
+
+    @Test
+    void hidesMissingAndOtherUsersOrders() {
+        Order anotherUsersOrder = orders.create(UUID.randomUUID(), 1250, "Test order");
+        UUID userId = UUID.randomUUID();
+
+        var foreignOrderStatus = getOrder(userId, anotherUsersOrder.id())
+                .exchange((request, response) -> response.getStatusCode());
+        var missingOrderStatus = getOrder(userId, UUID.randomUUID())
+                .exchange((request, response) -> response.getStatusCode());
+
+        assertThat(foreignOrderStatus).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(missingOrderStatus).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
     void rollsBackOrderWhenTheOutboxInsertFails() {
         UUID userId = UUID.randomUUID();
         jdbc.sql("""
@@ -114,10 +143,20 @@ class OrderCreationTest {
     }
 
     private RestClient.RequestBodySpec postOrder(UUID userId, String json) {
-        return RestClient.create("http://127.0.0.1:" + port).post()
+        return client().post()
                 .uri("/api/orders")
                 .header("X-User-Id", userId.toString())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(json);
+    }
+
+    private RestClient.RequestHeadersSpec<?> getOrder(UUID userId, UUID orderId) {
+        return client().get()
+                .uri("/api/orders/{orderId}", orderId)
+                .header("X-User-Id", userId.toString());
+    }
+
+    private RestClient client() {
+        return RestClient.create("http://127.0.0.1:" + port);
     }
 }

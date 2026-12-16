@@ -1,5 +1,6 @@
 package ru.hse.vyshmarket.orders.order;
 
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,5 +21,9 @@ public class OrderService {
         Order order = orders.create(UUID.randomUUID(), userId, amount, description);
         paymentRequests.enqueue(order.id(), order.userId(), order.amount());
         return order;
+    }
+
+    public Optional<Order> findForUser(UUID orderId, UUID userId) {
+        return orders.findForUser(orderId, userId);
     }
 }

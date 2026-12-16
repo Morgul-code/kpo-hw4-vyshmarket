@@ -8,12 +8,16 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.net.URI;
 import java.util.UUID;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping(OrderController.ORDERS_PATH)
@@ -32,6 +36,12 @@ public class OrderController {
                                         @Valid @RequestBody CreateOrderRequest request) {
         Order order = orders.create(userId, request.amount(), request.description());
         return ResponseEntity.created(URI.create(ORDERS_PATH + "/" + order.id())).body(order);
+    }
+
+    @GetMapping("/{orderId}")
+    public Order getOrder(@RequestHeader(USER_ID_HEADER) UUID userId, @PathVariable("orderId") UUID orderId) {
+        return orders.findForUser(orderId, userId).orElseThrow(() ->
+                new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found"));
     }
 
     record CreateOrderRequest(
