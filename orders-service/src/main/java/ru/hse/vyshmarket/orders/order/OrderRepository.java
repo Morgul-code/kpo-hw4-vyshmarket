@@ -1,5 +1,6 @@
 package ru.hse.vyshmarket.orders.order;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -25,6 +26,18 @@ public class OrderRepository {
                 .param("description", description)
                 .query(Order.class)
                 .single();
+    }
+
+    public List<Order> listForUser(UUID userId) {
+        return jdbc.sql("""
+                SELECT id, user_id, amount, description, status, created_at
+                FROM orders
+                WHERE user_id = :userId
+                ORDER BY created_at DESC, id DESC
+                """)
+                .param("userId", userId)
+                .query(Order.class)
+                .list();
     }
 
     public Optional<Order> findForUser(UUID orderId, UUID userId) {

@@ -7,6 +7,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -36,6 +37,11 @@ public class OrderController {
                                         @Valid @RequestBody CreateOrderRequest request) {
         Order order = orders.create(userId, request.amount(), request.description());
         return ResponseEntity.created(URI.create(ORDERS_PATH + "/" + order.id())).body(order);
+    }
+
+    @GetMapping
+    public List<Order> listOrders(@RequestHeader(USER_ID_HEADER) UUID userId) {
+        return orders.listForUser(userId);
     }
 
     @GetMapping("/{orderId}")

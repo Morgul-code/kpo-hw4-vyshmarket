@@ -1,5 +1,6 @@
 package ru.hse.vyshmarket.orders.order;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -21,6 +22,10 @@ public class OrderService {
         Order order = orders.create(UUID.randomUUID(), userId, amount, description);
         paymentRequests.enqueue(order.id(), order.userId(), order.amount());
         return order;
+    }
+
+    public List<Order> listForUser(UUID userId) {
+        return orders.listForUser(userId);
     }
 
     public Optional<Order> findForUser(UUID orderId, UUID userId) {

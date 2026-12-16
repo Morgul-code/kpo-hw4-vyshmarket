@@ -76,6 +76,31 @@ class OrderApiTest {
     }
 
     @Test
+    void listsOnlyTheUsersOrdersWithNewestFirst() {
+        UUID userId = UUID.randomUUID();
+        Order newest = orders.create(userId, 1250, "Newest order");
+        Order oldest = orders.create(userId, 900, "Oldest order");
+        orders.create(UUID.randomUUID(), 100, "Another user's order");
+        jdbc.sql("UPDATE orders SET created_at = :createdAt WHERE id = :orderId")
+                .param("createdAt", newest.createdAt().minusDays(1))
+                .param("orderId", oldest.id())
+                .update();
+
+        var response = listOrders(userId).retrieve().toEntity(Order[].class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).extracting(Order::id).containsExactly(newest.id(), oldest.id());
+    }
+
+    @Test
+    void listsNoOrdersForAUserWithoutOrders() {
+        var response = listOrders(UUID.randomUUID()).retrieve().toEntity(Order[].class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).isEmpty();
+    }
+
+    @Test
     void ownerCanReadTheCurrentStatusOfAnOrder() {
         UUID userId = UUID.randomUUID();
         Order order = orders.create(userId, 1250, "Test order");
@@ -153,6 +178,12 @@ class OrderApiTest {
     private RestClient.RequestHeadersSpec<?> getOrder(UUID userId, UUID orderId) {
         return client().get()
                 .uri("/api/orders/{orderId}", orderId)
+                .header("X-User-Id", userId.toString());
+    }
+
+    private RestClient.RequestHeadersSpec<?> listOrders(UUID userId) {
+        return client().get()
+                .uri("/api/orders")
                 .header("X-User-Id", userId.toString());
     }
 
