@@ -18,7 +18,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.amqp.core.AmqpAdmin;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.DirectExchange;
+import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageBuilder;
+import org.springframework.amqp.core.MessageDeliveryMode;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -37,12 +39,14 @@ import ru.hse.vyshmarket.contracts.payment.PaymentRequested;
 import ru.hse.vyshmarket.contracts.payment.PaymentResult;
 import ru.hse.vyshmarket.contracts.payment.PaymentRoutes;
 import ru.hse.vyshmarket.payments.account.AccountRepository;
+import ru.hse.vyshmarket.payments.outbox.PaymentResultOutbox;
+import ru.hse.vyshmarket.payments.outbox.PaymentResultPublisher;
 import tools.jackson.databind.json.JsonMapper;
 
 @Testcontainers
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
         "spring.rabbitmq.listener.simple.auto-startup=false",
-        "vyshmarket.inbox.scheduling.enabled=false"
+        "vyshmarket.scheduling.enabled=false"
 })
 class PaymentProcessingTest {
     @Container
@@ -73,6 +77,12 @@ class PaymentProcessingTest {
 
     @Autowired
     private PaymentProcessor processor;
+
+    @Autowired
+    private PaymentResultOutbox outbox;
+
+    @Autowired
+    private PaymentResultPublisher publisher;
 
     @Autowired
     private JdbcClient jdbc;
@@ -205,6 +215,42 @@ class PaymentProcessingTest {
         assertThat(processor.processNext()).isTrue();
         assertThat(balance(userId)).isEqualTo(700);
         assertThat(resultFor(request.orderId()).orElseThrow().outcome()).isEqualTo(PaymentResult.Outcome.SUCCEEDED);
+    }
+
+    @Test
+    void retainsUnroutableResultsAndPublishesThemAfterTheBindingExists() {
+        var exchange = new DirectExchange(PaymentRoutes.EXCHANGE);
+        var queue = new Queue(PaymentRoutes.RESULT_QUEUE);
+        admin.declareExchange(exchange);
+        admin.declareQueue(queue);
+
+        PaymentRequested request = request(UUID.randomUUID(), 100);
+        inbox.store(request);
+        assertThat(processor.processNext()).isTrue();
+        PaymentResult result = resultFor(request.orderId()).orElseThrow();
+        List<PaymentResult> pending = outbox.pending(20);
+        assertThat(pending).contains(result);
+
+        publisher.publishPending();
+
+        assertThat(outbox.pending(20)).containsExactlyElementsOf(pending);
+        assertThat(rabbit.receive(queue.getName())).isNull();
+
+        admin.declareBinding(BindingBuilder.bind(queue).to(exchange).with(PaymentRoutes.RESULT_KEY));
+        publisher.publishPending();
+
+        assertThat(outbox.pending(20)).isEmpty();
+        assertThat(resultFor(request.orderId())).contains(result);
+        for (PaymentResult expected : pending) {
+            Message message = rabbit.receive(queue.getName());
+            assertThat(message).isNotNull();
+            assertThat(message.getMessageProperties().getMessageId()).isEqualTo(expected.eventId().toString());
+            assertThat(message.getMessageProperties().getReceivedDeliveryMode()).isEqualTo(MessageDeliveryMode.PERSISTENT);
+            assertThat(json.readValue(message.getBody(), PaymentResult.class)).isEqualTo(expected);
+        }
+
+        publisher.publishPending();
+        assertThat(rabbit.receive(queue.getName())).isNull();
     }
 
     private void publish(PaymentRequested request) {
