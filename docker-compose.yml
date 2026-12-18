@@ -33,7 +33,7 @@ services:
   rabbitmq:
     image: rabbitmq:4.2.9-management-alpine
     hostname: rabbitmq
-    environment:
+    environment: &rabbitmq-environment
       RABBITMQ_DEFAULT_VHOST: vyshmarket
       RABBITMQ_DEFAULT_USER: "${RABBITMQ_USER:-vyshmarket}"
       RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:-rabbitmq-local}"
@@ -48,6 +48,24 @@ services:
       timeout: 5s
       retries: 12
       start_period: 15s
+
+  rabbitmq-topology:
+    image: curlimages/curl:8.20.0
+    environment: *rabbitmq-environment
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./rabbitmq/definitions.json:/definitions.json:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >-
+        exec curl --fail-with-body --silent --show-error
+        --retry 4 --retry-connrefused --retry-max-time 30 --max-time 10
+        --user "$${RABBITMQ_DEFAULT_USER}:$${RABBITMQ_DEFAULT_PASS}"
+        --header 'Content-Type: application/json'
+        --data-binary @/definitions.json
+        "http://rabbitmq:15672/api/definitions/$${RABBITMQ_DEFAULT_VHOST}"
 
 volumes:
   payments-data:
