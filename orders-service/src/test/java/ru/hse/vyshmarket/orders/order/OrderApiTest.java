@@ -5,8 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.net.URI;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -21,6 +25,7 @@ import org.springframework.web.client.RestClient;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import ru.hse.vyshmarket.contracts.payment.PaymentResult;
 
 @Testcontainers
 @SpringBootTest(
@@ -103,19 +108,65 @@ class OrderApiTest {
         assertThat(response.getBody()).isEmpty();
     }
 
-    @Test
-    void ownerCanReadTheCurrentStatusOfAnOrder() {
+    @ParameterizedTest
+    @CsvSource({"SUCCEEDED, FINISHED, DECLINED", "DECLINED, CANCELLED, SUCCEEDED"})
+    void ownerReadsTheFirstFinalStatus(
+            PaymentResult.Outcome outcome, OrderStatus expectedStatus, PaymentResult.Outcome conflictingOutcome
+    ) {
         UUID userId = UUID.randomUUID();
         Order order = orders.create(userId, 1250, "Test order");
-        jdbc.sql("UPDATE orders SET status = 'FINISHED' WHERE id = :orderId")
-                .param("orderId", order.id())
-                .update();
+        PaymentResult result = paymentResult(order, outcome);
+
+        assertThat(orders.applyPaymentResult(result)).isTrue();
+        assertThat(orders.applyPaymentResult(result)).isFalse();
+        assertThat(orders.applyPaymentResult(paymentResult(order, conflictingOutcome))).isFalse();
 
         var response = getOrder(userId, order.id()).retrieve().toEntity(Order.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody())
-                .isEqualTo(new Order(order.id(), userId, 1250, "Test order", OrderStatus.FINISHED, order.createdAt()));
+                .isEqualTo(new Order(order.id(), userId, 1250, "Test order", expectedStatus, order.createdAt()));
+    }
+
+    @Test
+    void ignoresResultsForAnUnknownOrderOrTheWrongUser() {
+        UUID userId = UUID.randomUUID();
+        Order order = orders.create(userId, 1250, "Test order");
+        PaymentResult unknownOrder = new PaymentResult(
+                UUID.randomUUID(), UUID.randomUUID(), userId, PaymentResult.Outcome.SUCCEEDED);
+        PaymentResult wrongUser = new PaymentResult(
+                UUID.randomUUID(), order.id(), UUID.randomUUID(), PaymentResult.Outcome.SUCCEEDED);
+
+        assertThat(orders.applyPaymentResult(unknownOrder)).isFalse();
+        assertThat(orders.applyPaymentResult(wrongUser)).isFalse();
+        assertThat(orders.findForUser(order.id(), userId).orElseThrow().status()).isEqualTo(OrderStatus.NEW);
+    }
+
+    @Test
+    void onlyOneConcurrentResultCanFinalizeTheOrder() throws Exception {
+        UUID userId = UUID.randomUUID();
+        Order order = orders.create(userId, 1250, "Test order");
+        PaymentResult success = paymentResult(order, PaymentResult.Outcome.SUCCEEDED);
+        PaymentResult decline = paymentResult(order, PaymentResult.Outcome.DECLINED);
+        CountDownLatch start = new CountDownLatch(1);
+
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var successfulPayment = workers.submit(() -> {
+                start.await();
+                return orders.applyPaymentResult(success);
+            });
+            var declinedPayment = workers.submit(() -> {
+                start.await();
+                return orders.applyPaymentResult(decline);
+            });
+            start.countDown();
+
+            boolean finished = successfulPayment.get(10, TimeUnit.SECONDS);
+            boolean cancelled = declinedPayment.get(10, TimeUnit.SECONDS);
+            assertThat(finished).isNotEqualTo(cancelled);
+            assertThat(orders.findForUser(order.id(), userId).orElseThrow().status())
+                    .isEqualTo(finished ? OrderStatus.FINISHED : OrderStatus.CANCELLED);
+        }
     }
 
     @Test
@@ -168,6 +219,10 @@ class OrderApiTest {
                 .exchange((request, response) -> response.getStatusCode());
 
         assertThat(status).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    private PaymentResult paymentResult(Order order, PaymentResult.Outcome outcome) {
+        return new PaymentResult(UUID.randomUUID(), order.id(), order.userId(), outcome);
     }
 
     private RestClient.RequestBodySpec postOrder(UUID userId, String json) {

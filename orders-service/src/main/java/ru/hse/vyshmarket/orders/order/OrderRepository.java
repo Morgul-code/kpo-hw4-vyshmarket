@@ -28,6 +28,18 @@ public class OrderRepository {
                 .single();
     }
 
+    boolean finalizePayment(UUID orderId, UUID userId, OrderStatus finalStatus) {
+        return jdbc.sql("""
+                UPDATE orders
+                SET status = :finalStatus
+                WHERE id = :orderId AND user_id = :userId AND status = 'NEW'
+                """)
+                .param("finalStatus", finalStatus.name())
+                .param("orderId", orderId)
+                .param("userId", userId)
+                .update() == 1;
+    }
+
     public List<Order> listForUser(UUID userId) {
         return jdbc.sql("""
                 SELECT id, user_id, amount, description, status, created_at

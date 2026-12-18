@@ -5,6 +5,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import ru.hse.vyshmarket.contracts.payment.PaymentResult;
 import ru.hse.vyshmarket.orders.outbox.PaymentRequestOutbox;
 
 @Service
@@ -22,6 +23,15 @@ public class OrderService {
         Order order = orders.create(UUID.randomUUID(), userId, amount, description);
         paymentRequests.enqueue(order.id(), order.userId(), order.amount());
         return order;
+    }
+
+    @Transactional
+    public boolean applyPaymentResult(PaymentResult result) {
+        OrderStatus finalStatus = switch (result.outcome()) {
+            case SUCCEEDED -> OrderStatus.FINISHED;
+            case DECLINED -> OrderStatus.CANCELLED;
+        };
+        return orders.finalizePayment(result.orderId(), result.userId(), finalStatus);
     }
 
     public List<Order> listForUser(UUID userId) {
