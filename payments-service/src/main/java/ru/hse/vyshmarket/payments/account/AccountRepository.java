@@ -60,4 +60,18 @@ public class AccountRepository {
             throw exception;
         }
     }
+
+    public boolean tryDebit(UUID userId, long amount) {
+        if (amount <= 0) {
+            throw new IllegalArgumentException("Amount must be positive");
+        }
+        return jdbc.sql("""
+                UPDATE accounts
+                SET balance = balance - :amount
+                WHERE user_id = :userId AND balance >= :amount
+                """)
+                .param("userId", userId)
+                .param("amount", amount)
+                .update() == 1;
+    }
 }
