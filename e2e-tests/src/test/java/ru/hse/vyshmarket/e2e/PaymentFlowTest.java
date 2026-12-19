@@ -8,9 +8,15 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
 import org.testcontainers.containers.startupcheck.OneShotStartupCheckStrategy;
@@ -20,10 +26,14 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.rabbitmq.RabbitMQContainer;
 import org.testcontainers.utility.MountableFile;
+import ru.hse.vyshmarket.contracts.payment.PaymentRequested;
+import ru.hse.vyshmarket.contracts.payment.PaymentResult;
+import ru.hse.vyshmarket.contracts.payment.PaymentRoutes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @Testcontainers(parallel = true)
+@Execution(ExecutionMode.SAME_THREAD)
 class PaymentFlowTest {
     private static final String VHOST = "vyshmarket";
     private static final String RABBIT_USER = "e2e";
@@ -73,8 +83,8 @@ class PaymentFlowTest {
     void finishesTheOrderAndDebitsTheAccount() throws Exception {
         UUID userId = fundedAccount(1000);
 
-        String orderPath = createOrder(userId, 700);
-        awaitStatus(userId, orderPath, "FINISHED");
+        UUID orderId = createOrder(userId, 700);
+        awaitStatus(userId, orderId, "FINISHED");
 
         assertBalance(userId, 300);
     }
@@ -83,8 +93,8 @@ class PaymentFlowTest {
     void cancelsTheOrderAndKeepsTheBalanceWhenFundsAreInsufficient() throws Exception {
         UUID userId = fundedAccount(200);
 
-        String orderPath = createOrder(userId, 700);
-        awaitStatus(userId, orderPath, "CANCELLED");
+        UUID orderId = createOrder(userId, 700);
+        awaitStatus(userId, orderId, "CANCELLED");
 
         assertBalance(userId, 200);
     }
@@ -93,10 +103,56 @@ class PaymentFlowTest {
     void cancelsTheOrderWhenTheUserHasNoAccount() throws Exception {
         UUID userId = UUID.randomUUID();
 
-        String orderPath = createOrder(userId, 700);
-        awaitStatus(userId, orderPath, "CANCELLED");
+        UUID orderId = createOrder(userId, 700);
+        awaitStatus(userId, orderId, "CANCELLED");
 
         assertThat(request(PAYMENTS, "GET", ACCOUNT_PATH, userId, null).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void redeliveredEventsDoNotDebitAgainOrChangeTheFinalStatus() throws Exception {
+        UUID userId = fundedAccount(2000);
+        UUID orderId = createOrder(userId, 600);
+        awaitStatus(userId, orderId, "FINISHED");
+        assertBalance(userId, 1400);
+
+        UUID requestEventId = eventId(ORDERS_DB,
+                "SELECT event_id FROM payment_request_outbox WHERE order_id = ?", orderId);
+        UUID resultEventId = eventId(PAYMENTS_DB,
+                "SELECT event_id FROM payment_result_outbox WHERE order_id = ?", orderId);
+        publish(PaymentRoutes.REQUEST_KEY, requestEventId, new PaymentRequested(requestEventId, orderId, userId, 600));
+        publish(PaymentRoutes.RESULT_KEY, resultEventId,
+                new PaymentResult(resultEventId, orderId, userId, PaymentResult.Outcome.SUCCEEDED));
+        UUID conflictingEventId = UUID.randomUUID();
+        publish(PaymentRoutes.RESULT_KEY, conflictingEventId,
+                new PaymentResult(conflictingEventId, orderId, userId, PaymentResult.Outcome.DECLINED));
+
+        // This order passes through both queues after the replayed events.
+        UUID laterOrderId = createOrder(userId, 300);
+        awaitStatus(userId, laterOrderId, "FINISHED");
+
+        assertStatus(userId, orderId, "FINISHED");
+        assertBalance(userId, 1100);
+    }
+
+    @Test
+    void finishesThePendingOrderWhenRabbitMqRestarts() throws Exception {
+        UUID userId = fundedAccount(1000);
+        UUID orderId;
+
+        try {
+            runRabbitCommand("stop_app");
+            orderId = createOrder(userId, 700);
+            await().during(Duration.ofSeconds(2)).atMost(Duration.ofSeconds(8)).untilAsserted(() -> {
+                assertStatus(userId, orderId, "NEW");
+                assertBalance(userId, 1000);
+            });
+        } finally {
+            runRabbitCommand("start_app");
+        }
+
+        awaitStatus(userId, orderId, "FINISHED");
+        assertBalance(userId, 300);
     }
 
     private static PostgreSQLContainer database(String name) {
@@ -137,26 +193,70 @@ class PaymentFlowTest {
         return userId;
     }
 
-    private String createOrder(UUID userId, long amount) throws IOException, InterruptedException {
+    private UUID createOrder(UUID userId, long amount) throws IOException, InterruptedException {
         var response = request(ORDERS, "POST", ORDERS_PATH, userId,
                 "{\"amount\":%d,\"description\":\"Test order\"}".formatted(amount));
         JsonNode created = json(response, 201);
         assertThat(created.get("status").asString()).isEqualTo("NEW");
-        String path = ORDERS_PATH + "/" + created.get("id").asString();
-        assertThat(response.headers().firstValue("location")).contains(path);
-        return path;
+        UUID orderId = UUID.fromString(created.get("id").asString());
+        assertThat(response.headers().firstValue("location")).contains(ORDERS_PATH + "/" + orderId);
+        return orderId;
     }
 
-    private void awaitStatus(UUID userId, String orderPath, String status) {
-        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
-            JsonNode order = json(request(ORDERS, "GET", orderPath, userId, null), 200);
-            assertThat(order.get("status").asString()).isEqualTo(status);
-        });
+    private void awaitStatus(UUID userId, UUID orderId, String status) {
+        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> assertStatus(userId, orderId, status));
+    }
+
+    private void assertStatus(UUID userId, UUID orderId, String expected) throws IOException, InterruptedException {
+        JsonNode order = json(request(ORDERS, "GET", ORDERS_PATH + "/" + orderId, userId, null), 200);
+        assertThat(order.get("status").asString()).isEqualTo(expected);
     }
 
     private void assertBalance(UUID userId, long expected) throws IOException, InterruptedException {
         JsonNode account = json(request(PAYMENTS, "GET", ACCOUNT_PATH, userId, null), 200);
         assertThat(account.get("balance").asLong()).isEqualTo(expected);
+    }
+
+    private UUID eventId(PostgreSQLContainer database, String sql, UUID orderId) throws SQLException {
+        try (var connection = DriverManager.getConnection(
+                database.getJdbcUrl(), database.getUsername(), database.getPassword());
+             var statement = connection.prepareStatement(sql)) {
+            statement.setObject(1, orderId);
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).as("Outbox event for order %s", orderId).isTrue();
+                return rows.getObject("event_id", UUID.class);
+            }
+        }
+    }
+
+    private void publish(String routingKey, UUID eventId, Object event) throws IOException, InterruptedException {
+        var publication = JSON.createObjectNode()
+                .put("routing_key", routingKey)
+                .put("payload_encoding", "string")
+                .put("payload", JSON.writeValueAsString(event));
+        publication.putObject("properties")
+                .put("content_type", "application/json")
+                .put("message_id", eventId.toString())
+                .put("delivery_mode", 2);
+
+        String credentials = Base64.getEncoder()
+                .encodeToString((RABBIT_USER + ":" + PASSWORD).getBytes(StandardCharsets.UTF_8));
+        URI uri = URI.create(
+                BROKER.getHttpUrl() + "/api/exchanges/" + VHOST + "/" + PaymentRoutes.EXCHANGE + "/publish");
+        HttpRequest request = HttpRequest.newBuilder(uri)
+                .version(HttpClient.Version.HTTP_1_1)
+                .timeout(Duration.ofSeconds(5))
+                .header("Authorization", "Basic " + credentials)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(publication)))
+                .build();
+        var response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(json(response, 200).get("routed").asBoolean()).isTrue();
+    }
+
+    private void runRabbitCommand(String command) throws IOException, InterruptedException {
+        var result = BROKER.execInContainer("rabbitmqctl", "--quiet", "--timeout", "15", command);
+        assertThat(result.getExitCode()).as("RabbitMQ %s: %s", command, result.getStderr()).isZero();
     }
 
     private HttpResponse<String> request(GenericContainer<?> service, String method, String path, UUID userId,
