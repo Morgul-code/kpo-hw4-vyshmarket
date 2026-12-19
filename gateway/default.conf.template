@@ -18,6 +18,12 @@ server {
     proxy_set_header Host $host;
     proxy_set_header X-User-Id $http_x_user_id;
 
+    location = /health {
+        access_log off;
+        default_type text/plain;
+        return 200 "UP\n";
+    }
+
     location ~ ^/api/orders(?:/|$) {
         proxy_pass http://orders_backend;
     }

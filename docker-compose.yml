@@ -1,6 +1,39 @@
 name: vyshmarket
 
+x-rabbitmq-client-environment: &rabbitmq-client-environment
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_USER: "${RABBITMQ_USER:-vyshmarket}"
+  RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD:-rabbitmq-local}"
+
 services:
+  gateway:
+    build:
+      context: ./gateway
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      orders-service:
+        condition: service_healthy
+      payments-service:
+        condition: service_healthy
+
+  orders-service:
+    build:
+      context: .
+      args:
+        APP_MODULE: orders-service
+        APP_PORT: "8082"
+    environment:
+      <<: *rabbitmq-client-environment
+      SPRING_DATASOURCE_URL: jdbc:postgresql://orders-db:5432/orders
+      SPRING_DATASOURCE_USERNAME: orders
+      SPRING_DATASOURCE_PASSWORD: "${ORDERS_DB_PASSWORD:-orders-local}"
+    depends_on:
+      orders-db:
+        condition: service_healthy
+      rabbitmq-topology:
+        condition: service_completed_successfully
+
   payments-service:
     build:
       context: .
@@ -8,12 +41,10 @@ services:
         APP_MODULE: payments-service
         APP_PORT: "8081"
     environment:
+      <<: *rabbitmq-client-environment
       SPRING_DATASOURCE_URL: jdbc:postgresql://payments-db:5432/payments
       SPRING_DATASOURCE_USERNAME: payments
       SPRING_DATASOURCE_PASSWORD: "${PAYMENTS_DB_PASSWORD:-payments-local}"
-      RABBITMQ_HOST: rabbitmq
-      RABBITMQ_USER: "${RABBITMQ_USER:-vyshmarket}"
-      RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD:-rabbitmq-local}"
     depends_on:
       payments-db:
         condition: service_healthy
