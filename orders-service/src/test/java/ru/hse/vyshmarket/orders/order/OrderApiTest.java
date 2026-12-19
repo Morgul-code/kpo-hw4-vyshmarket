@@ -28,10 +28,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import ru.hse.vyshmarket.contracts.payment.PaymentResult;
 
 @Testcontainers
-@SpringBootTest(
-        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "vyshmarket.outbox.scheduling.enabled=false"
-)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "spring.rabbitmq.listener.simple.auto-startup=false",
+        "vyshmarket.outbox.scheduling.enabled=false"
+})
 class OrderApiTest {
     @Container
     private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine");

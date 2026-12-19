@@ -1,17 +1,21 @@
-package ru.hse.vyshmarket.orders.outbox;
+package ru.hse.vyshmarket.orders.messaging;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
+import java.time.Duration;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.amqp.core.AmqpAdmin;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.DirectExchange;
 import org.springframework.amqp.core.Message;
+import org.springframework.amqp.core.MessageBuilder;
 import org.springframework.amqp.core.MessageDeliveryMode;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.rabbit.listener.RabbitListenerEndpointRegistry;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -22,17 +26,20 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.rabbitmq.RabbitMQContainer;
 import ru.hse.vyshmarket.contracts.payment.PaymentRequested;
+import ru.hse.vyshmarket.contracts.payment.PaymentResult;
 import ru.hse.vyshmarket.contracts.payment.PaymentRoutes;
 import ru.hse.vyshmarket.orders.order.Order;
 import ru.hse.vyshmarket.orders.order.OrderService;
+import ru.hse.vyshmarket.orders.order.OrderStatus;
+import ru.hse.vyshmarket.orders.outbox.PaymentRequestPublisher;
 import tools.jackson.databind.json.JsonMapper;
 
 @Testcontainers
-@SpringBootTest(
-        webEnvironment = SpringBootTest.WebEnvironment.NONE,
-        properties = "vyshmarket.outbox.scheduling.enabled=false"
-)
-class PaymentRequestPublisherTest {
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
+        "spring.rabbitmq.listener.simple.auto-startup=false",
+        "vyshmarket.outbox.scheduling.enabled=false"
+})
+class OrderMessagingTest {
     @Container
     private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine");
 
@@ -69,6 +76,9 @@ class PaymentRequestPublisherTest {
     private RabbitTemplate rabbit;
 
     @Autowired
+    private RabbitListenerEndpointRegistry listeners;
+
+    @Autowired
     private JsonMapper json;
 
     @Test
@@ -103,6 +113,56 @@ class PaymentRequestPublisherTest {
 
         publisher.publishPending();
         assertThat(rabbit.receive(requests.getName())).isNull();
+    }
+
+    @Test
+    void redeliversPaymentResultAfterTheStatusCommitFails() {
+        DirectExchange exchange = new DirectExchange(PaymentRoutes.EXCHANGE);
+        Queue results = new Queue(PaymentRoutes.RESULT_QUEUE);
+        admin.declareExchange(exchange);
+        admin.declareQueue(results);
+        admin.declareBinding(BindingBuilder.bind(results).to(exchange).with(PaymentRoutes.RESULT_KEY));
+
+        Order order = orders.create(UUID.randomUUID(), 1250, "Test order");
+        PaymentResult result = new PaymentResult(
+                UUID.randomUUID(), order.id(), order.userId(), PaymentResult.Outcome.SUCCEEDED);
+        jdbc.sql("CREATE SEQUENCE test_result_commit_attempts").update();
+        jdbc.sql("""
+                CREATE FUNCTION test_fail_first_result_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF nextval('test_result_commit_attempts') = 1 THEN
+                        RAISE EXCEPTION 'Simulated status commit failure' USING ERRCODE = '40001';
+                    END IF;
+                    RETURN NULL;
+                END;
+                $$
+                """).update();
+        jdbc.sql("""
+                CREATE CONSTRAINT TRIGGER test_fail_first_result_commit
+                AFTER UPDATE ON orders
+                DEFERRABLE INITIALLY DEFERRED
+                FOR EACH ROW
+                WHEN (NEW.id = '%s' AND NEW.status = 'FINISHED')
+                EXECUTE FUNCTION test_fail_first_result_commit()
+                """.formatted(order.id())).update();
+
+        try {
+            listeners.getListenerContainers().forEach(listener -> listener.start());
+            rabbit.send(PaymentRoutes.EXCHANGE, PaymentRoutes.RESULT_KEY,
+                    MessageBuilder.withBody(json.writeValueAsBytes(result))
+                            .setContentType(MessageProperties.CONTENT_TYPE_JSON)
+                            .build());
+
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertThat(orders.findForUser(order.id(), order.userId()).orElseThrow().status())
+                            .isEqualTo(OrderStatus.FINISHED));
+            assertThat(jdbc.sql("SELECT last_value FROM test_result_commit_attempts").query(Long.class).single())
+                    .isEqualTo(2L);
+        } finally {
+            jdbc.sql("DROP TRIGGER test_fail_first_result_commit ON orders").update();
+            jdbc.sql("DROP FUNCTION test_fail_first_result_commit()").update();
+            jdbc.sql("DROP SEQUENCE test_result_commit_attempts").update();
+        }
     }
 
     private boolean isPublished(UUID eventId) {
