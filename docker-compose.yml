@@ -1,6 +1,25 @@
 name: vyshmarket
 
 services:
+  payments-service:
+    build:
+      context: .
+      args:
+        APP_MODULE: payments-service
+        APP_PORT: "8081"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://payments-db:5432/payments
+      SPRING_DATASOURCE_USERNAME: payments
+      SPRING_DATASOURCE_PASSWORD: "${PAYMENTS_DB_PASSWORD:-payments-local}"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: "${RABBITMQ_USER:-vyshmarket}"
+      RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD:-rabbitmq-local}"
+    depends_on:
+      payments-db:
+        condition: service_healthy
+      rabbitmq-topology:
+        condition: service_completed_successfully
+
   payments-db:
     image: postgres:17-alpine
     environment:
