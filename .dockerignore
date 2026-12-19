@@ -1,0 +1,11 @@
+.git
+.gradle
+**/.gradle
+**/build
+.idea
+.vscode
+**/*.iml
+**/.DS_Store
+**/.env
+**/.env.*
+**/*.log
