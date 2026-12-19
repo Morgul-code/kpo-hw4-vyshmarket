@@ -1,0 +1,32 @@
+resolver 127.0.0.11 valid=5s ipv6=off;
+
+upstream orders_backend {
+    zone orders_backend 64k;
+    server ${ORDERS_UPSTREAM} resolve;
+}
+
+upstream payments_backend {
+    zone payments_backend 64k;
+    server ${PAYMENTS_UPSTREAM} resolve;
+}
+
+server {
+    listen 8080;
+    server_name _;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-User-Id $http_x_user_id;
+
+    location ~ ^/api/orders(?:/|$) {
+        proxy_pass http://orders_backend;
+    }
+
+    location /api/payments/ {
+        proxy_pass http://payments_backend;
+    }
+
+    location / {
+        return 404;
+    }
+}

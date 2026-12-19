@@ -23,11 +23,14 @@ val ordersJar = evaluationDependsOn(":orders-service")
 val paymentsJar = evaluationDependsOn(":payments-service")
     .tasks.named<BootJar>("bootJar").flatMap { it.archiveFile }
 val topology = rootProject.layout.projectDirectory.file("rabbitmq/definitions.json")
+val gateway = rootProject.layout.projectDirectory.dir("gateway")
 
 tasks.test {
     inputs.files(ordersJar, paymentsJar)
     inputs.file(topology)
+    inputs.dir(gateway)
     systemProperty("vyshmarket.orders.jar", ordersJar.get().asFile.absolutePath)
     systemProperty("vyshmarket.payments.jar", paymentsJar.get().asFile.absolutePath)
     systemProperty("vyshmarket.rabbitmq.definitions", topology.asFile.absolutePath)
+    systemProperty("vyshmarket.gateway.context", gateway.asFile.absolutePath)
 }

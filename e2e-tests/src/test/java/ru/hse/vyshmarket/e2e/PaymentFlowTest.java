@@ -9,6 +9,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -21,6 +22,8 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
 import org.testcontainers.containers.startupcheck.OneShotStartupCheckStrategy;
 import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.containers.wait.strategy.WaitAllStrategy;
+import org.testcontainers.images.builder.ImageFromDockerfile;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -79,6 +82,32 @@ class PaymentFlowTest {
     @Container
     private static final GenericContainer<?> PAYMENTS = application("payments", PAYMENTS_DB);
 
+    @Container
+    private static final GenericContainer<?> GATEWAY = new GenericContainer<>(new ImageFromDockerfile().withDockerfile(
+            Path.of(System.getProperty("vyshmarket.gateway.context"), "Dockerfile")))
+            .withNetwork(NETWORK)
+            .dependsOn(ORDERS, PAYMENTS)
+            .withEnv("ORDERS_UPSTREAM", "orders-service:" + HTTP_PORT)
+            .withEnv("PAYMENTS_UPSTREAM", "payments-service:" + HTTP_PORT)
+            .withExposedPorts(HTTP_PORT)
+            .waitingFor(new WaitAllStrategy()
+                    .withStrategy(Wait.forHttp(ORDERS_PATH).forStatusCode(400)
+                            .forResponsePredicate(body -> body.contains("X-User-Id")))
+                    .withStrategy(Wait.forHttp(ACCOUNT_PATH).forStatusCode(400)
+                            .forResponsePredicate(body -> body.contains("X-User-Id"))));
+
+    @Test
+    void routesTheOrderListForTheRequestedUser() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID orderId = createOrder(userId, 700);
+
+        JsonNode orders = json(request("GET", ORDERS_PATH, userId, null), 200);
+        assertThat(orders.size()).isEqualTo(1);
+        assertThat(orders.get(0).get("id").asString()).isEqualTo(orderId.toString());
+        assertThat(json(request("GET", ORDERS_PATH, UUID.randomUUID(), null), 200).size()).isZero();
+        assertThat(request("GET", "/actuator/health", userId, null).statusCode()).isEqualTo(404);
+    }
+
     @Test
     void finishesTheOrderAndDebitsTheAccount() throws Exception {
         UUID userId = fundedAccount(1000);
@@ -106,7 +135,7 @@ class PaymentFlowTest {
         UUID orderId = createOrder(userId, 700);
         awaitStatus(userId, orderId, "CANCELLED");
 
-        assertThat(request(PAYMENTS, "GET", ACCOUNT_PATH, userId, null).statusCode()).isEqualTo(404);
+        assertThat(request("GET", ACCOUNT_PATH, userId, null).statusCode()).isEqualTo(404);
     }
 
     @Test
@@ -167,6 +196,7 @@ class PaymentFlowTest {
     private static GenericContainer<?> application(String name, PostgreSQLContainer database) {
         return new GenericContainer<>("eclipse-temurin:25-jre-noble")
                 .withNetwork(NETWORK)
+                .withNetworkAliases(name + "-service")
                 .dependsOn(database, TOPOLOGY)
                 .withEnv("SERVER_PORT", Integer.toString(HTTP_PORT))
                 .withEnv("SPRING_DATASOURCE_URL", "jdbc:postgresql://" + name + "-db:5432/" + name)
@@ -185,16 +215,17 @@ class PaymentFlowTest {
 
     private UUID fundedAccount(long amount) throws IOException, InterruptedException {
         UUID userId = UUID.randomUUID();
-        assertThat(json(request(PAYMENTS, "POST", ACCOUNT_PATH, userId, null), 201).get("balance").asLong())
-                .isZero();
-        JsonNode credited = json(request(PAYMENTS, "POST", ACCOUNT_PATH + "/top-ups", userId,
+        JsonNode account = json(request("POST", ACCOUNT_PATH, userId, null), 201);
+        assertThat(account.get("userId").asString()).isEqualTo(userId.toString());
+        assertThat(account.get("balance").asLong()).isZero();
+        JsonNode credited = json(request("POST", ACCOUNT_PATH + "/top-ups", userId,
                 "{\"amount\":%d}".formatted(amount)), 200);
         assertThat(credited.get("balance").asLong()).isEqualTo(amount);
         return userId;
     }
 
     private UUID createOrder(UUID userId, long amount) throws IOException, InterruptedException {
-        var response = request(ORDERS, "POST", ORDERS_PATH, userId,
+        var response = request("POST", ORDERS_PATH, userId,
                 "{\"amount\":%d,\"description\":\"Test order\"}".formatted(amount));
         JsonNode created = json(response, 201);
         assertThat(created.get("status").asString()).isEqualTo("NEW");
@@ -208,12 +239,12 @@ class PaymentFlowTest {
     }
 
     private void assertStatus(UUID userId, UUID orderId, String expected) throws IOException, InterruptedException {
-        JsonNode order = json(request(ORDERS, "GET", ORDERS_PATH + "/" + orderId, userId, null), 200);
+        JsonNode order = json(request("GET", ORDERS_PATH + "/" + orderId, userId, null), 200);
         assertThat(order.get("status").asString()).isEqualTo(expected);
     }
 
     private void assertBalance(UUID userId, long expected) throws IOException, InterruptedException {
-        JsonNode account = json(request(PAYMENTS, "GET", ACCOUNT_PATH, userId, null), 200);
+        JsonNode account = json(request("GET", ACCOUNT_PATH, userId, null), 200);
         assertThat(account.get("balance").asLong()).isEqualTo(expected);
     }
 
@@ -259,9 +290,9 @@ class PaymentFlowTest {
         assertThat(result.getExitCode()).as("RabbitMQ %s: %s", command, result.getStderr()).isZero();
     }
 
-    private HttpResponse<String> request(GenericContainer<?> service, String method, String path, UUID userId,
-                                         String payload) throws IOException, InterruptedException {
-        URI uri = URI.create("http://" + service.getHost() + ":" + service.getMappedPort(HTTP_PORT) + path);
+    private HttpResponse<String> request(String method, String path, UUID userId, String payload)
+            throws IOException, InterruptedException {
+        URI uri = URI.create("http://" + GATEWAY.getHost() + ":" + GATEWAY.getMappedPort(HTTP_PORT) + path);
         var body = payload == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(payload);
         HttpRequest request = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(5))
