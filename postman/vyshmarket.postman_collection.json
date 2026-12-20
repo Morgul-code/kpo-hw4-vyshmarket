@@ -7,7 +7,12 @@
     { "key": "baseUrl", "value": "http://127.0.0.1:8080", "type": "string" },
     { "key": "userId", "value": "", "type": "string" },
     { "key": "topUpAmount", "value": "1000", "type": "string" },
-    { "key": "expectedBalance", "value": "0", "type": "string" }
+    { "key": "expectedBalance", "value": "0", "type": "string" },
+    { "key": "orderAmount", "value": "700", "type": "string" },
+    { "key": "orderId", "value": "", "type": "string" },
+    { "key": "declinedOrderId", "value": "", "type": "string" },
+    { "key": "postPaymentBalance", "value": "", "type": "string" },
+    { "key": "statusAttempts", "value": "0", "type": "string" }
   ],
   "item": [
     {
@@ -106,6 +111,256 @@
             "method": "GET",
             "header": [
               { "key": "X-User-Id", "value": "{{userId}}" }
+            ],
+            "url": "{{baseUrl}}/api/payments/account"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Orders — асинхронная оплата",
+      "item": [
+        {
+          "name": "Создать заказ для оплаты",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Заказ создан в статусе NEW', () => {",
+                  "  pm.response.to.have.status(201);",
+                  "  const order = pm.response.json();",
+                  "  pm.expect(order.id).to.be.a('string');",
+                  "  pm.expect(order.id).to.not.be.empty;",
+                  "  pm.expect(order.userId).to.eql(pm.collectionVariables.get('userId'));",
+                  "  pm.expect(order.amount).to.eql(Number(pm.variables.get('orderAmount')));",
+                  "  pm.expect(order.status).to.eql('NEW');",
+                  "  pm.expect(pm.response.headers.get('Location')).to.eql('/api/orders/' + order.id);",
+                  "  pm.collectionVariables.set('orderId', order.id);",
+                  "  pm.collectionVariables.set('statusAttempts', '0');",
+                  "  const balance = Number(pm.collectionVariables.get('expectedBalance'));",
+                  "  pm.collectionVariables.set('postPaymentBalance', String(balance - order.amount));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": {{orderAmount}},\n  \"description\": \"Заказ с успешной оплатой\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/api/orders"
+          }
+        },
+        {
+          "name": "Дождаться успешной оплаты",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = pm.response.code;",
+                  "const order = code === 200 ? pm.response.json() : {};",
+                  "const matches = order.id === pm.collectionVariables.get('orderId')",
+                  "  && order.userId === pm.collectionVariables.get('userId');",
+                  "const attempt = Number(pm.collectionVariables.get('statusAttempts')) + 1;",
+                  "if (code === 200 && matches && order.status === 'NEW' && attempt < 20) {",
+                  "  pm.collectionVariables.set('statusAttempts', String(attempt));",
+                  "  pm.execution.setNextRequest(pm.info.requestId);",
+                  "} else {",
+                  "  pm.test('Заказ перешёл в FINISHED', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(matches).to.eql(true);",
+                  "    pm.expect(order.status, 'Итоговый статус заказа').to.eql('FINISHED');",
+                  "  });",
+                  "  if (code !== 200 || !matches || order.status !== 'FINISHED') {",
+                  "    pm.execution.setNextRequest(null);",
+                  "  } else {",
+                  "    pm.collectionVariables.set('expectedBalance', pm.collectionVariables.get('postPaymentBalance'));",
+                  "  }",
+                  "  pm.collectionVariables.set('statusAttempts', '0');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/{{orderId}}"
+          }
+        },
+        {
+          "name": "Создать заказ при нехватке средств",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Заказ создан в статусе NEW', () => {",
+                  "  pm.response.to.have.status(201);",
+                  "  const order = pm.response.json();",
+                  "  pm.expect(order.id).to.be.a('string');",
+                  "  pm.expect(order.id).to.not.be.empty;",
+                  "  pm.expect(order.userId).to.eql(pm.collectionVariables.get('userId'));",
+                  "  pm.expect(order.amount).to.eql(Number(pm.variables.get('topUpAmount')));",
+                  "  pm.expect(order.status).to.eql('NEW');",
+                  "  pm.expect(pm.response.headers.get('Location')).to.eql('/api/orders/' + order.id);",
+                  "  pm.collectionVariables.set('declinedOrderId', order.id);",
+                  "  pm.collectionVariables.set('statusAttempts', '0');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": {{topUpAmount}},\n  \"description\": \"Заказ при нехватке средств\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{baseUrl}}/api/orders"
+          }
+        },
+        {
+          "name": "Дождаться отказа в оплате",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = pm.response.code;",
+                  "const order = code === 200 ? pm.response.json() : {};",
+                  "const matches = order.id === pm.collectionVariables.get('declinedOrderId')",
+                  "  && order.userId === pm.collectionVariables.get('userId');",
+                  "const attempt = Number(pm.collectionVariables.get('statusAttempts')) + 1;",
+                  "if (code === 200 && matches && order.status === 'NEW' && attempt < 20) {",
+                  "  pm.collectionVariables.set('statusAttempts', String(attempt));",
+                  "  pm.execution.setNextRequest(pm.info.requestId);",
+                  "} else {",
+                  "  pm.test('Заказ перешёл в CANCELLED', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(matches).to.eql(true);",
+                  "    pm.expect(order.status, 'Итоговый статус заказа').to.eql('CANCELLED');",
+                  "  });",
+                  "  if (code !== 200 || !matches || order.status !== 'CANCELLED') {",
+                  "    pm.execution.setNextRequest(null);",
+                  "  }",
+                  "  pm.collectionVariables.set('statusAttempts', '0');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders/{{declinedOrderId}}"
+          }
+        },
+        {
+          "name": "Посмотреть список заказов",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('В списке есть оба заказа пользователя', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  const orders = pm.response.json();",
+                  "  pm.expect(orders).to.be.an('array');",
+                  "  const userId = pm.collectionVariables.get('userId');",
+                  "  pm.expect(orders.every(order => order.userId === userId)).to.eql(true);",
+                  "  pm.expect(orders.find(order => order.id === pm.collectionVariables.get('orderId'))?.status).to.eql('FINISHED');",
+                  "  pm.expect(orders.find(order => order.id === pm.collectionVariables.get('declinedOrderId'))?.status).to.eql('CANCELLED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/orders"
+          }
+        },
+        {
+          "name": "Проверить итоговый баланс",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('После успешной оплаты и отказа баланс верный', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  const account = pm.response.json();",
+                  "  pm.expect(account.userId).to.eql(pm.collectionVariables.get('userId'));",
+                  "  pm.expect(account.balance).to.eql(Number(pm.collectionVariables.get('expectedBalance')));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-User-Id",
+                "value": "{{userId}}"
+              }
             ],
             "url": "{{baseUrl}}/api/payments/account"
           }
