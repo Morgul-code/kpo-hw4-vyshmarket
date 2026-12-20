@@ -1,0 +1,116 @@
+{
+  "info": {
+    "name": "ВышМаркет",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://127.0.0.1:8080", "type": "string" },
+    { "key": "userId", "value": "", "type": "string" },
+    { "key": "topUpAmount", "value": "1000", "type": "string" },
+    { "key": "expectedBalance", "value": "0", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "Payments — счёт",
+      "item": [
+        {
+          "name": "Создать счёт",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('userId', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Создан счёт с нулевым балансом', () => {",
+                  "  pm.response.to.have.status(201);",
+                  "  const account = pm.response.json();",
+                  "  pm.expect(account.userId).to.eql(pm.collectionVariables.get('userId'));",
+                  "  pm.expect(account.balance).to.eql(0);",
+                  "  pm.collectionVariables.set('expectedBalance', '0');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-User-Id", "value": "{{userId}}" }
+            ],
+            "url": "{{baseUrl}}/api/payments/account"
+          }
+        },
+        {
+          "name": "Пополнить счёт",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Баланс увеличился на сумму пополнения', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  const account = pm.response.json();",
+                  "  const previousBalance = Number(pm.collectionVariables.get('expectedBalance'));",
+                  "  const amount = Number(pm.variables.get('topUpAmount'));",
+                  "  pm.expect(account.userId).to.eql(pm.collectionVariables.get('userId'));",
+                  "  pm.expect(account.balance).to.eql(previousBalance + amount);",
+                  "  pm.collectionVariables.set('expectedBalance', String(account.balance));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-User-Id", "value": "{{userId}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": {{topUpAmount}}\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/payments/account/top-ups"
+          }
+        },
+        {
+          "name": "Посмотреть баланс",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Баланс совпадает с ожидаемым', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  const account = pm.response.json();",
+                  "  pm.expect(account.userId).to.eql(pm.collectionVariables.get('userId'));",
+                  "  pm.expect(account.balance).to.eql(Number(pm.collectionVariables.get('expectedBalance')));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-User-Id", "value": "{{userId}}" }
+            ],
+            "url": "{{baseUrl}}/api/payments/account"
+          }
+        }
+      ]
+    }
+  ]
+}
